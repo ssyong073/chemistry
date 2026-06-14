@@ -1,0 +1,658 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Activity, Wind, Droplet, AlertTriangle, CheckCircle, RotateCcw, ArrowRight, ArrowLeft, Play, Timer, ShieldAlert, Smile, Zap } from 'lucide-react';
+
+export default function App() {
+  // 기본 생체 지표 상태 관리 (기본 정상치: pCO2 40.0mmHg, HCO3- 24.0mEq/L)
+  const [pCO2, setPCO2] = useState(40);
+  const [hco3, setHco3] = useState(24);
+  const [ph, setPh] = useState(7.4);
+  const [diagnosis, setDiagnosis] = useState('');
+  const [diagnosisColor, setDiagnosisColor] = useState('text-green-500');
+  const [shiftDirection, setShiftDirection] = useState('none'); // 'left', 'right', 'none'
+
+  // 게임(응급처치) 모드 및 난이도 관리 상태
+  const [isGameActive, setIsGameActive] = useState(false);
+  const [timeLeft, setTimeLeft] = useState(0);
+  const [gameResult, setGameResult] = useState(null); // 'success', 'fail', null
+  const [successCountdown, setSuccessCountdown] = useState(2); // 성공 화면용 리셋 카운트다운
+
+  // 초고난도 병리적 관성(Drift) 제어용 상태
+  const [spawnPCO2, setSpawnPCO2] = useState(40);
+  const [spawnHco3, setSpawnHco3] = useState(24);
+  const [stableTicks, setStableTicks] = useState(15); // 1.5초 유지를 위한 틱 카운터 (100ms당 1틱)
+
+  // 고속 실시간 렌더링 루프에서의 동기화 오차를 완전히 제거하기 위한 참조(Ref) 객체
+  const stateRef = useRef({ pCO2, hco3, spawnPCO2, spawnHco3 });
+
+  // 렌더링이 일어날 때마다 최신 수치를 Ref에 밀착 동기화
+  useEffect(() => {
+    stateRef.current = { pCO2, hco3, spawnPCO2, spawnHco3 };
+  }, [pCO2, hco3, spawnPCO2, spawnHco3]);
+
+  // pH 및 진단 계산 (의학적 기준: 핸더슨-하셀바흐 방정식)
+  useEffect(() => {
+    // pH = 6.1 + log( [HCO3-] / (0.03 * pCO2) )
+    const calculatedPh = 6.1 + Math.log10(hco3 / (0.03 * pCO2));
+    const roundedPh = isNaN(calculatedPh) ? 7.4 : parseFloat(calculatedPh.toFixed(2));
+    setPh(roundedPh);
+
+    // 진단 로직 및 테마 색상 지정
+    if (roundedPh >= 7.35 && roundedPh <= 7.45) {
+      setDiagnosis('정상 평형 상태 (Normal)');
+      setDiagnosisColor('text-green-600 bg-green-100/80 border-green-300');
+    } else if (roundedPh < 7.35) {
+      if (pCO2 > 45) {
+        setDiagnosis('호흡성 산증 (Respiratory Acidosis)');
+      } else {
+        setDiagnosis('대사성 산증 (Metabolic Acidosis)');
+      }
+      setDiagnosisColor('text-red-600 bg-red-100/80 border-red-300');
+    } else if (roundedPh > 7.45) {
+      if (pCO2 < 35) {
+        setDiagnosis('호흡성 알칼리증 (Respiratory Alkalosis)');
+      } else {
+        setDiagnosis('대사성 알칼리증 (Metabolic Alkalosis)');
+      }
+      setDiagnosisColor('text-blue-600 bg-blue-100/80 border-blue-300');
+    }
+
+    // 르샤틀리에 원리 평형 이동 방향 판단
+    if (pCO2 > 45 || hco3 < 22) {
+      setShiftDirection('right'); // 정반응 우세 (H+ 증가)
+    } else if (pCO2 < 35 || hco3 > 26) {
+      setShiftDirection('left'); // 역반응 우세 (H+ 감소)
+    } else {
+      setShiftDirection('none'); // 동적 평형 유지
+    }
+
+  }, [pCO2, hco3]);
+
+  // 키보드를 통한 실시간 양손 동시 조작 제어 (W, A, S, D 및 방향키 대응)
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (!isGameActive) return;
+
+      // 게임 플레이 중 화살표 입력 시 화면 스크롤이 흔들리는 현상 제어
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
+        e.preventDefault();
+      }
+
+      const key = e.key.toLowerCase();
+
+      // 1. pCO2 조절 (호흡): A 또는 ◀ 로 감소 / D 또는 ▶ 로 증가 (기존 2에서 3으로 조작력 증가)
+      if (key === 'a' || e.key === 'ArrowLeft') {
+        setPCO2((prev) => Math.max(10, parseFloat((prev - 3).toFixed(1))));
+      }
+      if (key === 'd' || e.key === 'ArrowRight') {
+        setPCO2((prev) => Math.min(80, parseFloat((prev + 3).toFixed(1))));
+      }
+
+      // 2. HCO3- 조절 (신장): S 또는 ▼ 로 감소 / W 또는 ▲ 로 증가 (기존 0.8에서 1.2로 조작력 증가)
+      if (key === 's' || e.key === 'ArrowDown') {
+        setHco3((prev) => Math.max(10, parseFloat((prev - 1.2).toFixed(1))));
+      }
+      if (key === 'w' || e.key === 'ArrowUp') {
+        setHco3((prev) => Math.min(40, parseFloat((prev + 1.2).toFixed(1))));
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isGameActive]);
+
+  // 게임 시간(20초 제한시간) 타이머 제어
+  useEffect(() => {
+    let timer;
+    if (isGameActive && timeLeft > 0) {
+      timer = setInterval(() => setTimeLeft((prev) => prev - 1), 1000);
+    } else if (isGameActive && timeLeft === 0) {
+      setGameResult('fail');
+      setIsGameActive(false);
+    }
+    return () => clearInterval(timer);
+  }, [isGameActive, timeLeft]);
+
+  // 병리적 역류 관성(Pathological Drift) 및 실시간 바이탈 유지시간 검사 루프 (100ms 단위 고속 제어)
+  useEffect(() => {
+    let loop;
+    if (isGameActive) {
+      loop = setInterval(() => {
+        const cur = stateRef.current;
+
+        // 1. 관성 슬립 효과: 현재 수치가 극단적인 초기 발병 수치(spawnPCO2, spawnHco3)로 역류하도록 유도
+        setPCO2((prev) => {
+          const dir = Math.sign(cur.spawnPCO2 - prev); // 위험 수치 방향 지시자
+          if (dir === 0) return prev;
+          // 100ms마다 pCO2를 위험한 방향으로 0.4씩 부드럽게 끌어당김 (기존 1.0에서 0.4로 대폭 감소)
+          const nextVal = prev + dir * 0.4;
+          return dir > 0 ? Math.min(nextVal, cur.spawnPCO2) : Math.max(nextVal, cur.spawnPCO2);
+        });
+
+        setHco3((prev) => {
+          const dir = Math.sign(cur.spawnHco3 - prev);
+          if (dir === 0) return prev;
+          // 100ms마다 HCO3-를 위험한 방향으로 0.2씩 부드럽게 끌어당김 (기존 0.5에서 0.2로 대폭 감소)
+          const nextVal = prev + dir * 0.2;
+          const roundedNext = parseFloat(nextVal.toFixed(1));
+          return dir > 0 ? Math.min(roundedNext, cur.spawnHco3) : Math.max(roundedNext, cur.spawnHco3);
+        });
+
+        // 2. 바이탈 유지 상태 판별 (pH가 7.35~7.45에 들어가 있으면 stableTicks를 차감)
+        const calculatedPh = 6.1 + Math.log10(hco3 / (0.03 * pCO2));
+        if (calculatedPh >= 7.35 && calculatedPh <= 7.45) {
+          setStableTicks((prev) => {
+            if (prev <= 1) {
+              // 15틱(1.5초) 모두 버티기에 성공했을 경우 게임 승리 처리
+              setGameResult('success');
+              setSuccessCountdown(2);
+              setIsGameActive(false);
+              return 15;
+            }
+            return prev - 1;
+          });
+        } else {
+          // 중간에 정밀 제어를 실패하여 범위를 벗어날 경우 틱 타이머 가차없이 리셋!
+          setStableTicks(15);
+        }
+
+      }, 100);
+    }
+    return () => clearInterval(loop);
+  }, [isGameActive, pCO2, hco3]);
+
+  // 성공 배너 노출 후 1초 간격으로 숫자를 줄이고, 0초 도달 시 정상 수치로 자동 리셋하는 타이머
+  useEffect(() => {
+    let timer;
+    if (gameResult === 'success') {
+      if (successCountdown > 0) {
+        timer = setTimeout(() => {
+          setSuccessCountdown((prev) => prev - 1);
+        }, 1000);
+      } else {
+        // 0초에 도달하면 배너를 닫고 환자 수치를 완전히 정상 수치로 리셋
+        setGameResult(null);
+        setPCO2(40);
+        setHco3(24);
+      }
+    }
+    return () => clearTimeout(timer);
+  }, [gameResult, successCountdown]);
+
+  // 응급처치 게임 시작 함수 (고난도 무작위 상태 유발)
+  const startGame = () => {
+    setGameResult(null);
+    setStableTicks(15); // 유지 타이머 1.5초 리셋
+    
+    const isAcidosis = Math.random() > 0.5;
+    let initialP = 40;
+    let initialH = 24;
+
+    if (isAcidosis) {
+      // 심각한 산증 상태로 시작 - 슬라이더 끝으로 극단적 조절
+      initialP = Math.floor(Math.random() * 11) + 70; // 70~80 mmHg (초고압 이산화탄소 저류)
+      initialH = Math.floor(Math.random() * 4) + 10;  // 10~13 mEq/L (초극단적 산축적)
+    } else {
+      // 심각한 알칼리증 상태로 시작 - 슬라이더 끝으로 극단적 조절
+      initialP = Math.floor(Math.random() * 6) + 10;  // 10~15 mmHg (호흡 과다 소실)
+      initialH = Math.floor(Math.random() * 4) + 37;  // 37~40 mEq/L (중탄산염 과포화)
+    }
+    
+    setPCO2(initialP);
+    setHco3(initialH);
+    setSpawnPCO2(initialP);
+    setSpawnHco3(initialH);
+    
+    setTimeLeft(20); // 제한시간 20초로 상향 조정
+    setIsGameActive(true);
+  };
+
+  // 환자의 생리학적 고통도(얼굴 표정) 결정 함수
+  const getPatientStatus = (currentPh) => {
+    if (currentPh >= 7.35 && currentPh <= 7.45) {
+      return { emoji: '😌', desc: '안정적 (정상 pH)', effect: 'hover:scale-110' };
+    }
+    if (currentPh <= 7.1 || currentPh >= 7.6) {
+      return { emoji: '😵', desc: '의식 불명 (응급 위독!)', effect: 'animate-shake text-red-500' };
+    }
+    if (currentPh < 7.35) {
+      return { emoji: '🤢', desc: '산증 (호흡 곤란 및 구역질)', effect: 'hover:scale-105' };
+    }
+    if (currentPh > 7.45) {
+      return { emoji: '😨', desc: '알칼리증 (과호흡 및 현기증)', effect: 'hover:scale-105' };
+    }
+    return { emoji: '😐', desc: '평가 대기 중', effect: '' };
+  };
+
+  const patientStatus = getPatientStatus(ph);
+
+  // 생체 지표 수동 초기화
+  const resetValues = () => {
+    setPCO2(40);
+    setHco3(24);
+    setGameResult(null);
+  };
+
+  // 임상 케이스 프리셋 자동 설정 함수
+  const applyCase = (type) => {
+    if (isGameActive) return; // 게임 중에는 프리셋 로드 차단
+    switch (type) {
+      case 'hyperventilation': // 과호흡
+        setPCO2(25);
+        setHco3(24);
+        break;
+      case 'copd': // 만성 폐쇄성 폐질환
+        setPCO2(60);
+        setHco3(28); 
+        break;
+      case 'dka': // 당뇨병성 케톤산증
+        setPCO2(30); 
+        setHco3(15);
+        break;
+      case 'vomiting': // 심한 구토
+        setPCO2(45);
+        setHco3(35);
+        break;
+      default:
+        break;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans text-slate-800 relative">
+      {/* 위급 상황 흔들림 효과 애니메이션 및 성공 팝업 애니메이션 정의 */}
+      <style>{`
+        @keyframes shake {
+          0%, 100% { transform: translateX(0) translateY(0) rotate(0deg); }
+          25% { transform: translateX(-6px) translateY(-4px) rotate(-3deg); }
+          50% { transform: translateX(6px) translateY(4px) rotate(3deg); }
+          75% { transform: translateX(-4px) translateY(6px) rotate(-1deg); }
+        }
+        .animate-shake {
+          animation: shake 0.15s linear infinite;
+        }
+        @keyframes successPop {
+          0% { transform: scale(0.6) rotate(-4deg); opacity: 0; }
+          70% { transform: scale(1.05) rotate(2deg); }
+          100% { transform: scale(1) rotate(0deg); opacity: 1; }
+        }
+        .animate-success-pop {
+          animation: successPop 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+        }
+      `}</style>
+      
+      {/* 1. 위급 상황 경고 테두리 & 배너 인터페이스 */}
+      {(ph <= 7.1 || ph >= 7.6) && (
+        <div className="fixed inset-0 pointer-events-none z-50 border-[16px] border-red-500/60 animate-pulse flex items-start justify-center pt-6 md:pt-12">
+          <div className="bg-red-600 text-white px-8 py-4 rounded-full font-black shadow-2xl flex items-center gap-3 animate-bounce max-w-[90%] text-center text-sm md:text-lg">
+            <ShieldAlert className="w-6 h-6 md:w-8 md:h-8 flex-shrink-0" />
+            <span>생명 위협 경고: 산염기 한계 돌파! 즉각 처치하십시오!</span>
+          </div>
+        </div>
+      )}
+
+      {/* 2. 처치 성공 중앙 모달 오버레이 인터페이스 (2초 노출 후 리셋) */}
+      {gameResult === 'success' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-md">
+          <div className="bg-white rounded-3xl p-8 max-w-md w-full text-center border-4 border-green-500 shadow-2xl animate-success-pop relative overflow-hidden">
+            {/* 장식용 화려한 블러 조명 효과 */}
+            <div className="absolute -top-10 -left-10 w-32 h-32 bg-green-100 rounded-full blur-2xl opacity-50"></div>
+            <div className="absolute -bottom-10 -right-10 w-32 h-32 bg-emerald-100 rounded-full blur-2xl opacity-50"></div>
+            
+            <div className="relative z-10 flex flex-col items-center">
+              {/* 바운스되는 성공 심볼 */}
+              <div className="bg-green-100 p-4 rounded-full mb-4 animate-bounce">
+                <Smile className="w-16 h-16 text-green-600" />
+              </div>
+              
+              <h2 className="text-3xl font-black text-green-600 tracking-tight mb-2">🎉 처치 성공! 🎉</h2>
+              <p className="text-slate-500 text-sm font-semibold mb-6 leading-relaxed">
+                골든 아워 내에 환자의 pH 농도를 정상 범위(7.35 ~ 7.45)로 완벽하게 유지시켜 심폐를 보존하는 데 성공했습니다!
+              </p>
+              
+              {/* 임상 치료 결과 데이터 카드 */}
+              <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4 w-full mb-6">
+                <p className="text-xs text-slate-400 font-bold uppercase tracking-wider mb-2">최종 소생 지표</p>
+                <div className="flex justify-around items-center">
+                  <div>
+                    <span className="text-[10px] text-slate-500 block font-medium">최종 pH</span>
+                    <span className="font-extrabold text-green-600 text-lg">{ph.toFixed(2)}</span>
+                  </div>
+                  <div className="h-8 w-[1px] bg-slate-200"></div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block font-medium">이산화탄소</span>
+                    <span className="font-extrabold text-sky-600 text-lg">{pCO2.toFixed(1)} <span className="text-xs font-normal">mmHg</span></span>
+                  </div>
+                  <div className="h-8 w-[1px] bg-slate-200"></div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block font-medium">탄산수소</span>
+                    <span className="font-extrabold text-amber-600 text-lg">{hco3.toFixed(1)} <span className="text-xs font-normal">mEq/L</span></span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 하단 자동 초기화 문구: 남은 카운트다운 숫자를 동적으로 표시 */}
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-500">
+                <span className="inline-block w-2 h-2 rounded-full bg-green-500 animate-ping"></span>
+                {successCountdown}초 후 환자가 완전한 안정 상태로 자동 리셋됩니다...
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="max-w-5xl mx-auto space-y-6 relative z-10">
+        
+        {/* 상단 헤더 */}
+        <header className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 flex items-center gap-4">
+          <div className="bg-blue-100 p-3 rounded-xl">
+            <Activity className="w-8 h-8 text-blue-600 animate-pulse" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">ABGA 혈액 완충계 응급 시뮬레이터</h1>
+            <p className="text-sm text-slate-500">화학 평형 이동(르샤틀리에 원리)과 핸더슨-하셀바흐 방정식을 이용한 생체 항상성 분석기</p>
+          </div>
+        </header>
+
+        {/* 메인 레이아웃 분배 (결과창 왼쪽 7칸 / 제어창 오른쪽 5칸) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          
+          {/* ==================== [왼쪽 칼럼 (lg:7)] 결과 시각화 인터페이스 ==================== */}
+          <div className="lg:col-span-7 space-y-6">
+            
+            {/* 1. 환자 집중 모니터링 & 대형 결과 대시보드 */}
+            {}
+            <div className={`rounded-2xl border-2 p-8 text-center transition-all duration-500 ${diagnosisColor} shadow-sm relative overflow-hidden`}>
+              <div className="absolute top-2 left-3 text-xs font-bold opacity-40 uppercase tracking-widest">Patient Monitor</div>
+              <div className="flex flex-col md:flex-row items-center justify-center gap-8 md:gap-14 my-4">
+                
+                {/* 초대형 반응형 얼굴 표정 */}
+                <div className="flex flex-col items-center">
+                  <div className={`text-[9rem] md:text-[11rem] leading-none drop-shadow-lg transition-all duration-300 select-none ${patientStatus.effect}`}>
+                    {patientStatus.emoji}
+                  </div>
+                  <span className="text-base font-extrabold mt-4 bg-white/90 px-6 py-2 rounded-full shadow-md text-slate-700 border border-slate-100">
+                    {patientStatus.desc}
+                  </span>
+                </div>
+
+                {/* 대형 pH 인디케이터 */}
+                <div className="text-center md:text-left">
+                  <h3 className="text-sm md:text-base font-semibold uppercase tracking-wider mb-2 opacity-80">현재 혈액 pH 수치</h3>
+                  <div className="text-8xl md:text-[7rem] font-black tracking-tighter leading-none mb-2">
+                    {ph.toFixed(2)}
+                  </div>
+                  <div className="text-sm font-medium text-slate-500">
+                    정상 범위: <span className="text-green-600 font-bold">7.35 ~ 7.45</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 하단 진단 결과 박스 */}
+              <div className="inline-flex items-center gap-2 bg-white/90 backdrop-blur-sm px-6 py-3 rounded-full shadow-md border border-slate-200 mt-4">
+                {ph >= 7.35 && ph <= 7.45 ? (
+                  <CheckCircle className="w-6 h-6 text-green-600" />
+                ) : (
+                  <AlertTriangle className="w-6 h-6 text-red-500 animate-bounce" />
+                )}
+                <span className="text-lg md:text-xl font-extrabold text-slate-800">{diagnosis}</span>
+              </div>
+            </div>
+
+            {/* 2. 화학 평형 이동 시각화 (르샤틀리에 원리 모듈) */}
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+              <h2 className="text-lg font-bold mb-4 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-purple-500"></span>
+                르샤틀리에의 원리 및 동적 평형 이동
+              </h2>
+              
+              <div className="relative p-6 bg-slate-50 rounded-xl border border-slate-200 overflow-hidden text-center md:text-2xl font-bold tracking-wide">
+                <div className="flex items-center justify-center space-x-2 md:space-x-6">
+                  {/* 반응물 측 */}
+                  <div className={`transition-all duration-300 p-2 rounded-lg ${shiftDirection === 'left' ? 'scale-110 bg-blue-100/80 text-blue-700 font-black' : 'text-slate-600'}`}>
+                    CO₂ + H₂O
+                  </div>
+                  
+                  {/* 양방향 평형 화살표 */}
+                  <div className="flex flex-col items-center justify-center w-12 md:w-20">
+                    <ArrowRight className={`w-full transition-all duration-300 ${shiftDirection === 'right' ? 'h-8 text-red-500 stroke-[3px]' : 'h-4 text-slate-300'}`} />
+                    <ArrowLeft className={`w-full transition-all duration-300 ${shiftDirection === 'left' ? 'h-8 text-blue-500 stroke-[3px]' : 'h-4 text-slate-300'}`} />
+                  </div>
+
+                  {/* 생성물 측 */}
+                  <div className={`transition-all duration-300 p-2 rounded-lg ${shiftDirection === 'right' ? 'scale-110 bg-red-100/80 text-red-700 font-black' : 'text-slate-600'}`}>
+                    H⁺ + HCO₃⁻
+                  </div>
+                </div>
+
+                {/* 상황 대처형 르샤틀리에 가이드 툴팁 */}
+                <div className="mt-6 text-xs md:text-sm text-slate-600 text-left bg-white p-4 rounded-xl border border-slate-200 shadow-inner">
+                  {shiftDirection === 'right' && (
+                    <p className="leading-relaxed">
+                      <b className="text-red-600">👉 정반응 우세 (오른쪽 이동):</b> 현재 혈액 내 반응물(CO₂)이 증가했거나 생성물(HCO₃⁻)이 부족합니다. 평형은 자극을 낮추기 위해 오른쪽으로 밀려나며, 그 과정에서 생성되는 수소 이온(H⁺)이 증가해 혈액이 산성화됩니다.
+                    </p>
+                  )}
+                  {shiftDirection === 'left' && (
+                    <p className="leading-relaxed">
+                      <b className="text-blue-600">👈 역반응 우세 (왼쪽 이동):</b> 혈액 내 생성물(HCO₃⁻)이 과도하거나 반응물(CO₂)이 부족한 상태입니다. 자극을 보상하기 위해 역반응이 빠르게 일어나 수소 이온(H⁺)을 소모하므로 혈액이 알칼리화됩니다.
+                    </p>
+                  )}
+                  {shiftDirection === 'none' && (
+                    <p className="leading-relaxed">
+                      <b className="text-green-600">⚖️ 동적 평형 유지:</b> 정반응 속도와 역반응 속도가 완벽한 균형을 유지하고 있습니다. 외부 자극이 적절하게 중화되어 생명 유지에 가장 최적인 H⁺ 이온의 정상 농도가 지속됩니다.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 3. 생화학/의학 이론 배경 지식 카드 */}
+            <div className="bg-slate-800 text-slate-100 rounded-2xl p-6 shadow-sm">
+              <h3 className="font-semibold text-indigo-300 mb-2">Henderson-Hasselbalch Equation & Clinical Action</h3>
+              <div className="font-mono bg-slate-900 px-4 py-3 rounded-xl mb-4 text-center overflow-x-auto text-sm md:text-base whitespace-nowrap text-indigo-200">
+                pH = 6.1 + log₁₀([HCO₃⁻] / (0.03 × pCO₂))
+              </div>
+              <p className="text-xs md:text-sm text-slate-300 leading-relaxed">
+                인체는 <b>탄산-탄산수소 이온 완충계</b>를 통해 혈액 산도를 정밀 제어합니다. 임상 현장에서는 호흡 조절을 통한 폐의 CO₂ 조절 속도가 신장(대사)의 HCO₃⁻ 배출 속도보다 월등히 빠르기 때문에 응급 처치 시 우선 순위로 환자의 환기 상태(호흡량)를 점검합니다.
+              </p>
+            </div>
+
+          </div>
+
+          {/* ==================== [오른쪽 칼럼 (lg:5)] 생체 조절 컨트롤러 인터페이스 ==================== */}
+          {}
+          <div className="lg:col-span-5 space-y-6">
+            
+            {/* 1. 응급처치 타임어택 미니게임 모듈 */}
+            <div className={`rounded-2xl shadow-sm border p-6 transition-all duration-500 ${isGameActive ? 'bg-red-50/70 border-red-300 animate-pulse' : 'bg-white border-slate-200'}`}>
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-base md:text-lg font-bold flex items-center gap-2 text-slate-900">
+                  <Timer className={`w-5 h-5 ${isGameActive ? 'text-red-600 animate-spin' : 'text-slate-500'}`} />
+                  응급처치 타임어택 (20초)
+                </h2>
+                <button 
+                  onClick={startGame}
+                  disabled={isGameActive}
+                  className={`text-xs md:text-sm flex items-center gap-1 px-4 py-2 rounded-lg font-bold transition-all shadow-sm ${isGameActive ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none' : 'bg-red-500 hover:bg-red-600 hover:-translate-y-0.5 text-white'}`}
+                >
+                  <Play className="w-4 h-4" /> {isGameActive ? '처치 진행 중' : '시작 (20초)'}
+                </button>
+              </div>
+              
+              {isGameActive && (
+                <div className="space-y-4">
+                  <div className="text-center py-6 bg-white rounded-xl border border-red-200 shadow-inner">
+                    {/* 난이도 상승 경고 태그 */}
+                    <div className="text-[10px] font-bold text-red-600 bg-red-100/80 px-2 py-0.5 rounded-full inline-block mb-2 animate-pulse">
+                      🚨 EXTREME HARD MODE ACTIVE 🚨
+                    </div>
+                    <div className="text-5xl font-black text-red-600 mb-2 font-mono">{timeLeft}초</div>
+                    <p className="text-xs font-semibold text-slate-700 bg-red-100 inline-block px-3 py-1 rounded-full">
+                      환자의 몸이 위험 수치로 계속해서 되돌아갑니다!
+                    </p>
+                  </div>
+
+                  {/* PC용 단축키 가이드 가이드라인 */}
+                  <div className="p-3.5 bg-slate-100 border border-slate-200 rounded-xl space-y-2">
+                    <span className="text-xs font-black text-slate-700 flex items-center gap-1">
+                      ⌨️ 양손 키보드 조작 가이드 (PC 추천)
+                    </span>
+                    <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 font-medium">
+                      <div className="bg-white p-1.5 rounded-lg border border-slate-200/60">
+                        <span className="font-bold text-sky-600">pCO₂ (호흡):</span><br />
+                        <kbd className="px-1 py-0.5 bg-slate-100 border rounded text-[10px] font-mono shadow-sm">A</kbd> 또는 <kbd className="px-1 py-0.5 bg-slate-100 border rounded text-[10px] font-mono shadow-sm">◀</kbd> 줄임<br />
+                        <kbd className="px-1 py-0.5 bg-slate-100 border rounded text-[10px] font-mono shadow-sm">D</kbd> 또는 <kbd className="px-1 py-0.5 bg-slate-100 border rounded text-[10px] font-mono shadow-sm">▶</kbd> 늘림
+                      </div>
+                      <div className="bg-white p-1.5 rounded-lg border border-slate-200/60">
+                        <span className="font-bold text-amber-600">HCO₃⁻ (대사):</span><br />
+                        <kbd className="px-1 py-0.5 bg-slate-100 border rounded text-[10px] font-mono shadow-sm">S</kbd> 또는 <kbd className="px-1 py-0.5 bg-slate-100 border rounded text-[10px] font-mono shadow-sm">▼</kbd> 줄임<br />
+                        <kbd className="px-1 py-0.5 bg-slate-100 border rounded text-[10px] font-mono shadow-sm">W</kbd> 또는 <kbd className="px-1 py-0.5 bg-slate-100 border rounded text-[10px] font-mono shadow-sm">▲</kbd> 늘림
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 바이탈 실시간 안정화 유지시간 진행률 표시줄 */}
+                  <div className="bg-white p-4 rounded-xl border border-red-200">
+                    <div className="flex justify-between text-xs font-bold mb-1.5 text-slate-700">
+                      <span className="flex items-center gap-1"><Zap className="w-3.5 h-3.5 text-amber-500 animate-bounce" /> 바이탈 안정화 진척도</span>
+                      <span>{Math.round(((15 - stableTicks) / 15) * 100)}%</span>
+                    </div>
+                    <div className="w-full bg-slate-100 rounded-full h-3.5 overflow-hidden border border-slate-200">
+                      <div 
+                        className="bg-gradient-to-r from-amber-500 to-green-500 h-full transition-all duration-100" 
+                        style={{ width: `${((15 - stableTicks) / 15) * 100}%` }}
+                      ></div>
+                    </div>
+                    <p className="text-[10px] text-slate-400 mt-2 text-center leading-tight">
+                      * pH를 정상 범위(7.35~7.45)에 <b>연속 1.5초(15틱)</b>간 올려두어야 생존합니다!
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {gameResult === 'success' && (
+                <div className="p-4 bg-green-100 text-green-700 rounded-xl border-2 border-green-300 text-center font-extrabold flex flex-col items-center gap-1 text-sm">
+                  <span>🎉 골든 아워 구출 성공!</span>
+                  <span>안정 상태에서 환자가 정상 호흡을 되찾아 자동 리셋 중입니다.</span>
+                </div>
+              )}
+              {gameResult === 'fail' && (
+                <div className="p-4 bg-slate-800 text-red-400 rounded-xl border-2 border-slate-900 text-center font-extrabold flex flex-col items-center gap-1 text-sm">
+                  <span>☠️ 골든 아워 초과 (실패)</span>
+                  <span className="text-xs text-slate-400">관성 역류를 극복하고 버티지 못했습니다. 아래 초기화를 누르고 재도전하세요.</span>
+                </div>
+              )}
+            </div>
+
+            {/* 2. 임상 시나리오 원클릭 프리셋 로더 */}
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+              <h2 className="text-base md:text-lg font-bold mb-4 flex items-center gap-2 text-slate-900">
+                <Activity className="w-5 h-5 text-indigo-500" /> 임상 상황 시나리오
+              </h2>
+              <div className="grid grid-cols-2 gap-2 text-xs md:text-sm">
+                <button 
+                  onClick={() => applyCase('hyperventilation')} 
+                  disabled={isGameActive}
+                  className="p-2 border rounded-xl hover:bg-indigo-50/50 hover:border-indigo-300 text-left transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  😨 과호흡 알칼리증
+                </button>
+                <button 
+                  onClick={() => applyCase('copd')} 
+                  disabled={isGameActive}
+                  className="p-2 border rounded-xl hover:bg-indigo-50/50 hover:border-indigo-300 text-left transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  🫁 만성 폐질환 산증
+                </button>
+                <button 
+                  onClick={() => applyCase('dka')} 
+                  disabled={isGameActive}
+                  className="p-2 border rounded-xl hover:bg-indigo-50/50 hover:border-indigo-300 text-left transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  🩸 당뇨 케톤산증
+                </button>
+                <button 
+                  onClick={() => applyCase('vomiting')} 
+                  disabled={isGameActive}
+                  className="p-2 border rounded-xl hover:bg-indigo-50/50 hover:border-indigo-300 text-left transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  🤢 위산 분비 알칼리증
+                </button>
+              </div>
+            </div>
+
+            {/* 3. 생체 지표 정밀 조절기 (슬라이더 및 수치 직접 기입) */}
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-8">
+              <div className="flex justify-between items-center">
+                <h2 className="text-base md:text-lg font-bold text-slate-900">수동 지표 조절</h2>
+                <button 
+                  onClick={resetValues}
+                  className="text-xs flex items-center gap-1 text-slate-500 hover:text-blue-600 transition-colors font-medium"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> 표준 정상치 초기화
+                </button>
+              </div>
+
+              {/* pCO2 슬라이더 */}
+              <div className="space-y-2">
+                <div className="flex justify-between items-end">
+                  <label className="font-bold flex items-center gap-1.5 text-slate-700 text-sm md:text-base">
+                    <Wind className="w-4 h-4 text-sky-500" /> pCO₂ (이산화탄소 분압)
+                    {isGameActive && (
+                      <span className="ml-1 text-[10px] font-black bg-sky-100 text-sky-600 px-1.5 py-0.5 rounded">A / D / ◀ / ▶</span>
+                    )}
+                  </label>
+                  <span className="text-base md:text-lg font-black text-sky-600">
+                    {pCO2.toFixed(1)} <span className="text-xs font-normal text-slate-400">mmHg</span>
+                  </span>
+                </div>
+                <input 
+                  type="range" min="10" max="80" step="0.1" value={pCO2} 
+                  onChange={(e) => setPCO2(parseFloat(Number(e.target.value).toFixed(1)))}
+                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-sky-500"
+                />
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>10 (호흡과다)</span>
+                  <span className="font-bold text-green-500 bg-green-50 px-2 rounded-full">정상 (35-45)</span>
+                  <span>80 (호흡부전)</span>
+                </div>
+                <p className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg leading-relaxed">
+                  💡 <b>폐 기능 자율 제어:</b> 폐는 호흡을 조절하여 혈액 내 이산화탄소를 내보내거나 저류시킴으로써 매우 기민하게 pH 완충을 도모합니다.
+                </p>
+              </div>
+
+              {/* HCO3- 슬라이더 */}
+              <div className="space-y-2">
+                <div className="flex justify-between items-end">
+                  <label className="font-bold flex items-center gap-1.5 text-slate-700 text-sm md:text-base">
+                    <Droplet className="w-4 h-4 text-amber-500" /> HCO₃⁻ (탄산수소 이온 농도)
+                    {isGameActive && (
+                      <span className="ml-1 text-[10px] font-black bg-amber-100 text-amber-600 px-1.5 py-0.5 rounded">W / S / ▲ / ▼</span>
+                    )}
+                  </label>
+                  <span className="text-base md:text-lg font-black text-amber-600">
+                    {hco3.toFixed(1)} <span className="text-xs font-normal text-slate-400">mEq/L</span>
+                  </span>
+                </div>
+                <input 
+                  type="range" min="10" max="40" step="0.1" value={hco3} 
+                  onChange={(e) => setHco3(parseFloat(Number(e.target.value).toFixed(1)))}
+                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-amber-500"
+                />
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>10 (산누적/배출저하)</span>
+                  <span className="font-bold text-green-500 bg-green-50 px-2 rounded-full">정상 (22-26)</span>
+                  <span>40 (염기과다)</span>
+                </div>
+                <p className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg leading-relaxed">
+                  💡 <b>신장 정밀 대사 제어:</b> 신장은 H⁺를 직접 오줌으로 걸러 배출하고, 탄산수소 이온(HCO₃⁻)을 신장 세뇨관에서 능동적으로 재흡수합니다.
+                </p>
+              </div>
+            </div>
+
+          </div>
+          
+        </div>
+      </div>
+    </div>
+  );
+}
